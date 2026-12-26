@@ -1,3 +1,11 @@
+"""Merge historical and scenario annual NetCDF files into a single time series.
+
+Scans ``annual_*.nc`` files matching a configured regex, detects the annual
+dimension (``year`` or ``time``), concatenates matching historical and
+scenario records, removes duplicate years, attaches provenance metadata, and
+writes a compressed NetCDF output under Snakemake execution.
+"""
+
 from pathlib import Path
 import re
 import numpy as np
@@ -5,6 +13,17 @@ import xarray as xr
 
 
 def parse_annual_filename(path: Path, file_re: re.Pattern):
+    """Parse metadata from an annual NetCDF filename using ``file_re``.
+
+    Args:
+        path: File path whose ``name`` is matched against ``file_re``.
+        file_re: Compiled regular expression with four capture groups:
+            aggregation, variable label, start year, and end year.
+
+    Returns:
+        Dictionary of parsed file metadata and ``key`` tuple, or ``None`` if
+        ``path.name`` does not match ``file_re``.
+    """
     m = file_re.match(path.name)
     if not m:
         return None
@@ -19,6 +38,17 @@ def parse_annual_filename(path: Path, file_re: re.Pattern):
 
 
 def scan_annual_files(folder: Path, file_re: re.Pattern):
+    """Scan a directory for ``annual_*.nc`` files matching ``file_re``.
+
+    Args:
+        folder: Directory to search for annual NetCDF files.
+        file_re: Compiled regular expression forwarded to
+            :func:`parse_annual_filename`.
+
+    Returns:
+        List of parsed file record dictionaries (empty if ``folder`` does not
+        exist).
+    """
     if not folder.exists():
         return []
     records = []
@@ -30,6 +60,17 @@ def scan_annual_files(folder: Path, file_re: re.Pattern):
 
 
 def detect_annual_dim(ds: xr.Dataset) -> str:
+    """Identify the annual dimension or coordinate name in a Dataset.
+
+    Args:
+        ds: Input ``xarray.Dataset`` to inspect.
+
+    Returns:
+        ``"year"`` if present in dims or coords, otherwise ``"time"``.
+
+    Raises:
+        ValueError: If neither ``"year"`` nor ``"time"`` is present.
+    """
     if "year" in ds.dims or "year" in ds.coords:
         return "year"
     if "time" in ds.dims or "time" in ds.coords:
@@ -38,6 +79,18 @@ def detect_annual_dim(ds: xr.Dataset) -> str:
 
 
 def open_and_prepare(path: Path) -> xr.Dataset:
+    """Open, validate, load into memory, and annotate an annual NetCDF file.
+
+    Args:
+        path: Path to the NetCDF file to read.
+
+    Returns:
+        Loaded ``xarray.Dataset`` with ``source_file`` set in ``attrs``.
+
+    Raises:
+        ValueError: If the dataset contains no data variables or lacks an
+            annual dimension.
+    """
     ds = xr.open_dataset(path, decode_times=True)
     if len(ds.data_vars) == 0:
         ds.close()
@@ -50,6 +103,16 @@ def open_and_prepare(path: Path) -> xr.Dataset:
 
 
 def sort_and_remove_duplicate_years(ds: xr.Dataset) -> xr.Dataset:
+    """Sort an annual Dataset along its annual axis and drop duplicate entries.
+
+    Args:
+        ds: Input ``xarray.Dataset`` containing a ``"year"`` or ``"time"``
+            coordinate.
+
+    Returns:
+        Deduplicated ``xarray.Dataset`` sorted ascending along the annual
+        dimension.
+    """
     annual_dim = detect_annual_dim(ds)
     ds = ds.sortby(annual_dim)
     values = ds[annual_dim].values
@@ -59,6 +122,19 @@ def sort_and_remove_duplicate_years(ds: xr.Dataset) -> xr.Dataset:
 
 
 def merge_file_records(records):
+    """Concatenate and deduplicate annual Datasets described by ``records``.
+
+    Sorts records by ``(start_year, end_year)``, opens and loads each file,
+    concatenates with outer alignment along the annual dimension, removes
+    duplicate years, and closes all intermediate datasets.
+
+    Args:
+        records: Non-empty sequence of record dicts produced by
+            :func:`parse_annual_filename`.
+
+    Returns:
+        Merged, sorted, deduplicated ``xarray.Dataset``.
+    """
     records = sorted(records, key=lambda r: (r["start_year"], r["end_year"]))
     datasets = []
     try:
@@ -79,6 +155,12 @@ def merge_file_records(records):
 
 
 def main():
+    """Execute the Snakemake merge rule for historical and scenario annual files.
+
+    Raises:
+        FileNotFoundError: If no scenario annual records match the wildcard
+            ``(agg_type, variable)`` key.
+    """
     cfg = snakemake.config
 
     scenario = snakemake.wildcards.scenario
