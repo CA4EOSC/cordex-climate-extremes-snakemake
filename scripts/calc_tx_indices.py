@@ -15,6 +15,34 @@ def build_scenario_periods(
     tx_filename: str,
     tn_filename: str,
 ) -> dict:
+    """Build per-scenario period specifications and TX/TN NetCDF file paths.
+
+    Optionally prepends a ``HIST`` period from ``hist_dir``, then resolves
+    each future period against ``scenario_dirs[scenario]``, preferring nested
+    ``<scenario>/<prefix>-<start>-<end>.nc`` files and falling back to flat
+    ``<prefix>-<start>-<end>_<suffix>.nc`` paths when present.
+
+    Args:
+        selected_scenarios: Scenario identifiers to build entries for.
+        include_historical: Whether to include the historical baseline period.
+        hist_start_year: First calendar year of the historical period.
+        hist_end_year: Last calendar year of the historical period.
+        future_periods: Sequence of period dicts with ``"period"``,
+            ``"start"``, and ``"end"`` keys.
+        hist_dir: Directory containing historical TX/TN NetCDF files.
+        scenario_dirs: Mapping from scenario name to its base output directory.
+        tx_filename: Filename prefix for daily maximum temperature files.
+        tn_filename: Filename prefix for daily minimum temperature files.
+
+    Returns:
+        Dictionary mapping each scenario name to a list of period dicts with
+        ``"period"``, ``"start"``, ``"end"``, ``"tx_path"``, and
+        ``"tn_path"`` entries.
+
+    Raises:
+        ValueError: If any scenario in ``selected_scenarios`` is missing from
+            ``scenario_dirs``.
+    """
     temp_scenario_periods = {}
 
     for scenario in selected_scenarios:
@@ -62,6 +90,25 @@ def build_scenario_periods(
 
 
 def find_temperature_variable(ds: xr.Dataset, kind: str) -> str:
+    """Identify the primary ``time``-indexed temperature variable in a Dataset.
+
+    Filters ``ds.data_vars`` to variables containing a ``"time"`` dimension,
+    returns the sole match if unambiguous, and otherwise scores candidates
+    against keyword sets tailored to ``"TX"`` (daily maximum), ``"TN"`` (daily
+    minimum), or generic temperature metadata across variable names,
+    ``long_name``, and ``standard_name``.
+
+    Args:
+        ds: Input ``xarray.Dataset`` to inspect.
+        kind: Temperature series selector (``"TX"``, ``"TN"``, or another
+            label for generic temperature matching).
+
+    Returns:
+        Name of the highest-scoring temperature variable in ``ds``.
+
+    Raises:
+        ValueError: If no variable in ``ds`` includes a ``"time"`` dimension.
+    """
     candidates = [var for var in ds.data_vars if "time" in ds[var].dims]
 
     if not candidates:
@@ -111,6 +158,19 @@ def find_temperature_variable(ds: xr.Dataset, kind: str) -> str:
 
 
 def convert_temperature_to_celsius(da: xr.DataArray) -> xr.DataArray:
+    """Normalize a temperature DataArray to Celsius (``"degC"``).
+
+    Converts Kelvin variants to Celsius by subtracting ``273.15``, copies
+    Celsius variants unchanged, and falls back with a warning when ``units``
+    is missing or unrecognized—always preserving attributes and setting
+    ``out.attrs["units"] = "degC"``.
+
+    Args:
+        da: Input ``xarray.DataArray`` representing temperature.
+
+    Returns:
+        A ``DataArray`` normalized to ``"degC"`` with copied metadata.
+    """
     units = str(da.attrs.get("units", "")).strip().lower()
 
     kelvin_units = {"k", "kelvin", "degrees_k", "degree_k"}
@@ -152,6 +212,25 @@ def convert_temperature_to_celsius(da: xr.DataArray) -> xr.DataArray:
 
 
 def prepare_daily_temperature(da: xr.DataArray, kind: str) -> xr.DataArray:
+    """Sort, unit-normalize, and resample a temperature series to daily ``degC``.
+
+    Sorts ``da`` along ``"time"``, converts values to Celsius via
+    :func:`convert_temperature_to_celsius`, and resamples to ``1D`` using
+    daily maximum for ``"TX"`` or daily minimum for ``"TN"``, preserving
+    attributes with ``units`` set to ``"degC"``.
+
+    Args:
+        da: Input ``xarray.DataArray`` containing a ``"time"`` dimension.
+        kind: Daily aggregation mode—``"TX"`` for daily maximum or ``"TN"``
+            for daily minimum (case-insensitive).
+
+    Returns:
+        Daily temperature ``DataArray`` in ``"degC"``.
+
+    Raises:
+        ValueError: If ``"time"`` is missing from ``da.dims`` or ``kind`` is
+            not ``"TX"`` or ``"TN"``.
+    """
     if "time" not in da.dims:
         raise ValueError("❌ Temperature variable does not have a 'time' dimension.")
 
@@ -180,6 +259,35 @@ def compute_tx_indices_for_one_period(
     hd_threshold: float,
     tr_threshold: float,
 ) -> dict:
+    """Compute annual summer days (SU), hot days (HD), and tropical nights (TR).
+
+    Opens TX and TN NetCDF files for a single period, selects the temperature
+    variables via :func:`find_temperature_variable`, normalizes both series to
+    daily ``degC`` with :func:`prepare_daily_temperature`, filters inclusively to
+    ``[start_year, end_year]``, counts annual threshold exceedances, and
+    returns loaded ``xarray.DataArray`` objects while closing both datasets.
+
+    Args:
+        tx_path: Path to the daily/sub-daily maximum temperature NetCDF file.
+        tn_path: Path to the daily/sub-daily minimum temperature NetCDF file.
+        start_year: First calendar year to include in the annual counts.
+        end_year: Last calendar year to include in the annual counts.
+        su_threshold: Temperature threshold (in ``°C``) for summer days
+            (``TX > su_threshold``).
+        hd_threshold: Temperature threshold (in ``°C``) for hot days
+            (``TX > hd_threshold``).
+        tr_threshold: Temperature threshold (in ``°C``) for tropical nights
+            (``TN > tr_threshold``).
+
+    Returns:
+        Dictionary mapping ``"SU"``, ``"HD"``, and ``"TR"`` to loaded annual
+        ``xarray.DataArray`` objects with ``days/year`` units.
+
+    Raises:
+        FileNotFoundError: If ``tx_path`` or ``tn_path`` does not exist.
+        ValueError: If temperature variables or ``time`` dimensions are missing,
+            or if no records fall within ``[start_year, end_year]``.
+    """
     if not tx_path.exists():
         raise FileNotFoundError(f"❌ TX file not found: {tx_path}")
 
@@ -258,6 +366,17 @@ def compute_tx_indices_for_one_period(
 
 
 def tx_sort_and_remove_duplicate_years(da: xr.DataArray) -> xr.DataArray:
+    """Sort an annual temperature DataArray by ``year`` and drop duplicates.
+
+    Orders ``da`` ascending along ``"year"`` and retains the first occurrence
+    of each unique year value using positional indexing.
+
+    Args:
+        da: Input ``xarray.DataArray`` indexed by a ``"year"`` coordinate.
+
+    Returns:
+        Deduplicated ``xarray.DataArray`` sorted by ``"year"``.
+    """
     da = da.sortby("year")
     values = da["year"].values
     _, unique_idx = np.unique(values, return_index=True)
@@ -266,6 +385,19 @@ def tx_sort_and_remove_duplicate_years(da: xr.DataArray) -> xr.DataArray:
 
 
 def tx_combine_dataarrays(dataarrays: list) -> xr.DataArray:
+    """Concatenate annual temperature DataArrays along ``year`` and deduplicate.
+
+    Joins ``dataarrays`` with an outer alignment on ``"year"`` using minimal
+    coordinate merging and ``"override"`` compatibility, then delegates to
+    :func:`tx_sort_and_remove_duplicate_years`.
+
+    Args:
+        dataarrays: Non-empty sequence of annual ``xarray.DataArray`` objects
+            to combine.
+
+    Returns:
+        Combined ``xarray.DataArray`` sorted by ``"year"`` with unique years.
+    """
     combined = xr.concat(
         dataarrays,
         dim="year",
@@ -277,6 +409,19 @@ def tx_combine_dataarrays(dataarrays: list) -> xr.DataArray:
 
 
 def tx_spatial_mean_over_non_year_dims(da: xr.DataArray) -> xr.DataArray:
+    """Average a temperature DataArray over all dimensions except ``year``.
+
+    Computes a ``NaN``-ignoring mean across every dimension in ``da.dims``
+    other than ``"year"``, or returns ``da`` unchanged if no spatial
+    dimensions remain.
+
+    Args:
+        da: Input ``xarray.DataArray`` to reduce.
+
+    Returns:
+        Spatially averaged ``DataArray``, or ``da`` unchanged when only
+        ``"year"`` (or no dimensions) exist.
+    """
     dims_to_mean = [d for d in da.dims if d != "year"]
     if dims_to_mean:
         return da.mean(dim=dims_to_mean, skipna=True)
@@ -284,6 +429,20 @@ def tx_spatial_mean_over_non_year_dims(da: xr.DataArray) -> xr.DataArray:
 
 
 def tx_period_for_year(year: int, periods: list) -> str:
+    """Resolve the climate period label for a given calendar year.
+
+    Iterates through ``periods`` in order and returns the first matching
+    ``"period"`` label whose inclusive ``"start"`` and ``"end"`` bounds
+    contain ``year``, or ``"unknown"`` if no range matches.
+
+    Args:
+        year: Calendar year to classify.
+        periods: Sequence of period dicts containing ``"start"``, ``"end"``,
+            and ``"period"`` keys.
+
+    Returns:
+        Matching period label string, or ``"unknown"`` when outside all ranges.
+    """
     for p in periods:
         if p["start"] <= int(year) <= p["end"]:
             return p["period"]
@@ -291,6 +450,24 @@ def tx_period_for_year(year: int, periods: list) -> str:
 
 
 def tx_annual_points_to_dataframe(da: xr.DataArray, periods: list) -> pd.DataFrame:
+    """Convert an annual temperature DataArray into a point-level DataFrame.
+
+    Stacks all non-``"year"`` dimensions into ``point_0``, ``point_1``, ...
+    columns (or keeps the 1D series name when no spatial dimensions remain),
+    indexes by ``"Year"``, and inserts a ``"Period"`` column at index 0 via
+    :func:`tx_period_for_year`.
+
+    Args:
+        da: Annual ``xarray.DataArray`` with a ``"year"`` dimension.
+        periods: Period definitions forwarded to :func:`tx_period_for_year`.
+
+    Returns:
+        DataFrame indexed by ``"Year"`` with ``"Period"`` and series or point
+        columns.
+
+    Raises:
+        ValueError: If ``da`` is missing the ``"year"`` dimension.
+    """
     if "year" not in da.dims:
         raise ValueError("❌ DataArray does not have a 'year' dimension.")
 
@@ -310,6 +487,15 @@ def tx_annual_points_to_dataframe(da: xr.DataArray, periods: list) -> pd.DataFra
 
 
 def tx_save_netcdf_compressed(ds: xr.Dataset, out_path: Path):
+    """Write a temperature Dataset to NetCDF using zlib compression.
+
+    Applies ``{"zlib": True, "complevel": 4}`` encoding to every variable in
+    ``ds.data_vars`` before serializing to ``out_path``.
+
+    Args:
+        ds: Input ``xarray.Dataset`` to save.
+        out_path: Destination NetCDF file path.
+    """
     encoding = {var: {"zlib": True, "complevel": 4} for var in ds.data_vars}
     ds.to_netcdf(out_path, encoding=encoding)
 
@@ -323,6 +509,33 @@ def run_for_scenario(
     hd_threshold: float,
     tr_threshold: float,
 ):
+    """Compute, combine, and export annual temperature indices for a scenario.
+
+    Iterates through ``periods``, computes ``SU``, ``HD``, and ``TR`` via
+    :func:`compute_tx_indices_for_one_period`, merges and deduplicates annual
+    fields, verifies aligned year axes, writes combined and per-index
+    spatial-mean and point-level CSV/TSV tables, saves a compressed NetCDF
+    dataset under ``<out_root>/<scenario_name>/tx_indices``, and logs summary
+    diagnostics.
+
+    Args:
+        scenario_name: Climate scenario identifier used for output paths and
+            dataset metadata.
+        periods: Sequence of period dicts containing ``"period"``,
+            ``"start"``, ``"end"``, ``"tx_path"``, and ``"tn_path"``.
+        out_root: Root directory under which per-scenario outputs are written.
+        require_all_periods: Whether missing TX/TN period files raise
+            ``FileNotFoundError`` instead of skipping the period.
+        su_threshold: Summer-day threshold (``°C``) for ``SU``.
+        hd_threshold: Hot-day threshold (``°C``) for ``HD``.
+        tr_threshold: Tropical-night threshold (``°C``) for ``TR``.
+
+    Raises:
+        FileNotFoundError: If any period's TX or TN file is missing and
+            ``require_all_periods`` is true.
+        ValueError: If no periods are processed or ``HD``/``TR`` year axes do
+            not match ``SU``.
+    """
     print()
     print("=" * 70)
     print(f"🌡️ Scenario: {scenario_name}")
