@@ -1,3 +1,11 @@
+"""Download, extract, and spatially crop CORDEX NetCDF datasets via CDS API.
+
+Retrieves zipped climate archives for a Snakemake wildcard period and
+scenario, selects the primary ``time``-indexed variable and latitude/longitude
+coordinates (supporting both 1D rectilinear and 2D rotated grids), crops to a
+bounding box with nearest-point fallback, and writes a compressed NetCDF.
+"""
+
 import zipfile
 from pathlib import Path
 import numpy as np
@@ -11,12 +19,32 @@ client = cdsapi.Client(
 
 
 def ensure_dir(p):
+    """Create a directory (including parents) if needed and return it as a Path.
+
+    Args:
+        p: Target directory path or string.
+
+    Returns:
+        Resolved/wrapped ``pathlib.Path`` pointing to the directory.
+    """
     p = Path(p)
     p.mkdir(parents=True, exist_ok=True)
     return p
 
 
 def unzip_all(zip_path: Path, extract_dir: Path) -> list[Path]:
+    """Extract all members of a ZIP archive and return discovered NetCDF files.
+
+    Args:
+        zip_path: Path to the downloaded ZIP archive.
+        extract_dir: Destination directory for extracted files.
+
+    Returns:
+        Sorted list of ``.nc`` file paths found under ``extract_dir``.
+
+    Raises:
+        FileNotFoundError: If no ``.nc`` file is present after extraction.
+    """
     extract_dir.mkdir(parents=True, exist_ok=True)
     with zipfile.ZipFile(zip_path, "r") as z:
         z.extractall(extract_dir)
@@ -28,12 +56,32 @@ def unzip_all(zip_path: Path, extract_dir: Path) -> list[Path]:
 
 
 def _is_aux_name(p: Path) -> bool:
+    """Return whether a filename suggests auxiliary/bounds/grid metadata.
+
+    Args:
+        p: File path to inspect.
+
+    Returns:
+        ``True`` if the lowercase filename contains known auxiliary tokens.
+    """
     n = p.name.lower()
     bad_tokens = ["bounds", "bnds", "vertices", "vertex", "grid", "fx"]
     return any(t in n for t in bad_tokens)
 
 
 def pick_main_nc(nc_files: list[Path]) -> Path:
+    """Select the primary NetCDF file containing a ``time``-indexed variable.
+
+    Filters out auxiliary filenames and coordinate/CRS variables, prefers the
+    largest readable candidate with a ``time``-dependent data variable, and
+    falls back to the largest file overall.
+
+    Args:
+        nc_files: Candidate NetCDF paths extracted from an archive.
+
+    Returns:
+        Path to the chosen primary NetCDF file.
+    """
     ignore_vars = {
         "bounds_lon",
         "bounds_lat",
@@ -74,6 +122,17 @@ def pick_main_nc(nc_files: list[Path]) -> Path:
 
 
 def find_lat_lon_names(ds: xr.Dataset):
+    """Locate latitude and longitude variable/coordinate names in a Dataset.
+
+    Args:
+        ds: Input ``xarray.Dataset``.
+
+    Returns:
+        Tuple of ``(lat_name, lon_name)``.
+
+    Raises:
+        KeyError: If either a latitude or longitude field cannot be found.
+    """
     possible_lat = ["lat", "latitude", "nav_lat"]
     possible_lon = ["lon", "longitude", "nav_lon"]
 
@@ -87,6 +146,19 @@ def find_lat_lon_names(ds: xr.Dataset):
 
 
 def pick_main_data_var(ds: xr.Dataset, lat: xr.DataArray, lon: xr.DataArray) -> str:
+    """Identify the primary climate variable spanning ``time`` and grid dimensions.
+
+    Args:
+        ds: Input ``xarray.Dataset``.
+        lat: Latitude ``DataArray`` defining the spatial grid dimensions.
+        lon: Longitude ``DataArray`` associated with the grid.
+
+    Returns:
+        Name of the first matching data variable.
+
+    Raises:
+        ValueError: If no variable combines ``"time"`` with ``lat.dims``.
+    """
     ignore = {
         "bounds_lon",
         "bounds_lat",
@@ -136,6 +208,28 @@ def crop_to_bbox(
     lon_min: float,
     lon_max: float,
 ) -> xr.Dataset:
+    """Crop a variable in ``ds`` to a latitude/longitude bounding box.
+
+    Handles both 1D rectilinear grids (via coordinate slicing) and 2D rotated
+    grids (stacking grid dimensions into ``points`` with ``lat``/``lon``
+    coordinates). Falls back to the nearest grid point to the bounding-box
+    center when no points fall inside the box.
+
+    Args:
+        ds: Source ``xarray.Dataset``.
+        varname: Name of the data variable to crop.
+        lat_min: Minimum latitude bound (inclusive).
+        lat_max: Maximum latitude bound (inclusive).
+        lon_min: Minimum longitude bound (inclusive).
+        lon_max: Maximum longitude bound (inclusive).
+
+    Returns:
+        Cropped ``xarray.Dataset`` containing ``varname``.
+
+    Raises:
+        ValueError: If 2D ``lat`` and ``lon`` dimensions disagree or ``varname``
+            lacks the required grid dimensions.
+    """
     lat_name, lon_name = find_lat_lon_names(ds)
     lat = ds[lat_name]
     lon = ds[lon_name]
@@ -245,6 +339,20 @@ def crop_to_bbox(
 
 
 def build_cordex_request(start_year, end_year, variable, experiment, params):
+    """Build a CDS API retrieval request dictionary for a CORDEX period.
+
+    Args:
+        start_year: First calendar year to request.
+        end_year: Last calendar year to request (inclusive).
+        variable: CORDEX variable name.
+        experiment: Experiment identifier for the target scenario.
+        params: Config/parameter mapping supplying ``domain``, ``resolution``,
+            ``temporal``, ``gcm``, ``rcm``, ``ensemble``, and
+            ``download_months``.
+
+    Returns:
+        Request dictionary ready for ``cdsapi.Client.retrieve``.
+    """
     return {
         "domain": params["domain"],
         "experiment": experiment,

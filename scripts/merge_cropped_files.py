@@ -1,3 +1,11 @@
+"""Merge temporally overlapping cropped NetCDF files into a single period NetCDF.
+
+Discovers ``<variable>_<start>_<end>_CROPPED.nc`` files overlapping a
+Snakemake wildcard year span, concatenates them along ``time``, deduplicates
+timestamps, subsets to ``[start_year, end_year]``, and writes a compressed
+output NetCDF with basic existence verification.
+"""
+
 from pathlib import Path
 import re
 import numpy as np
@@ -7,6 +15,24 @@ import xarray as xr
 def find_cropped_files_for_period(
     out_dir: Path, variable: str, start_year: int, end_year: int
 ):
+    """Find cropped NetCDF files for ``variable`` overlapping a year range.
+
+    Matches filenames against ``<variable>_<YYYY>_<YYYY>_CROPPED.nc``, filters
+    to intervals intersecting ``[start_year, end_year]``, and returns them
+    sorted by starting year.
+
+    Args:
+        out_dir: Directory containing cropped NetCDF files.
+        variable: Climate variable prefix to match.
+        start_year: First calendar year of the target period.
+        end_year: Last calendar year of the target period (inclusive).
+
+    Returns:
+        Sorted list of ``(file_start, file_end, path)`` tuples.
+
+    Raises:
+        FileNotFoundError: If no matching cropped files overlap the period.
+    """
     pattern = re.compile(rf"^{re.escape(variable)}_(\d{{4}})_(\d{{4}})_CROPPED\.nc$")
     selected = []
 
@@ -33,6 +59,19 @@ def find_cropped_files_for_period(
 
 
 def subset_exact_time(ds: xr.Dataset, start_year: int, end_year: int) -> xr.Dataset:
+    """Slice a Dataset to ``[start_year-01-01, end_year-12-31]`` along ``time``.
+
+    Args:
+        ds: Input ``xarray.Dataset`` with a ``time`` coordinate.
+        start_year: First calendar year to retain.
+        end_year: Last calendar year to retain (inclusive).
+
+    Returns:
+        Time-subsetted ``xarray.Dataset``.
+
+    Raises:
+        ValueError: If ``time`` is missing or no records remain after slicing.
+    """
     if "time" not in ds.coords:
         raise ValueError("Dataset has no 'time' coordinate.")
 
