@@ -1,3 +1,10 @@
+"""Compare annual spatial-mean TX/TN temperature indices across RCP 4.5 and RCP 8.5.
+
+Standardizes year columns on two scenario CSV tables, merges shared index
+columns into combined TSV/CSV exports, writes per-index TSV series, and saves
+grouped Plotly bar charts as PNGs under Snakemake execution.
+"""
+
 from pathlib import Path
 import numpy as np
 import pandas as pd
@@ -5,6 +12,18 @@ import plotly.graph_objects as go
 
 
 def standardize_year_column(df: pd.DataFrame, label: str) -> pd.DataFrame:
+    """Normalize a ``year``/``Year`` column and sort rows ascending.
+
+    Args:
+        df: Input scenario DataFrame.
+        label: Scenario label used in validation error messages.
+
+    Returns:
+        DataFrame with ``"Year"`` standardized and sorted ascending.
+
+    Raises:
+        ValueError: If neither ``"Year"`` nor ``"year"`` is present.
+    """
     if "year" in df.columns:
         df = df.rename(columns={"year": "Year"})
     elif "Year" not in df.columns:
@@ -13,12 +32,35 @@ def standardize_year_column(df: pd.DataFrame, label: str) -> pd.DataFrame:
 
 
 def sanitize_filename(name: str) -> str:
+    """Replace non-filename-safe characters in an indicator name.
+
+    Args:
+        name: Raw indicator or label string.
+
+    Returns:
+        String containing only alphanumeric characters, ``"_"``, ``"-"``, or
+        ``"."``.
+    """
     return "".join(ch if ch.isalnum() or ch in ("_", "-", ".") else "_" for ch in name)
 
 
 def build_combined_table(
     df45: pd.DataFrame, df85: pd.DataFrame, vars_cols: list[str]
 ) -> pd.DataFrame:
+    """Outer-merge shared indicator columns from RCP 4.5 and RCP 8.5 tables.
+
+    Preserves ``"Period"`` from ``df45`` when present, suffixes indicator
+    columns with ``_historical_rcp45`` and ``_historical_rcp85``, and sorts
+    by ``"Year"``.
+
+    Args:
+        df45: Standardized RCP 4.5 DataFrame.
+        df85: Standardized RCP 8.5 DataFrame.
+        vars_cols: Shared indicator column names to include.
+
+    Returns:
+        Merged and sorted ``pandas.DataFrame``.
+    """
     df45_all = df45.copy()
     df85_all = df85.copy()
 
@@ -38,6 +80,14 @@ def build_combined_table(
 
 
 def count_missing(values: np.ndarray) -> int:
+    """Count missing or non-finite entries in a 1D array.
+
+    Args:
+        values: Input NumPy array.
+
+    Returns:
+        Number of ``NaN`` (numeric) or ``NA`` (non-numeric) elements.
+    """
     if np.issubdtype(values.dtype, np.number):
         return int(np.isnan(values).sum())
     return int(pd.isna(values).sum())
@@ -53,6 +103,18 @@ def save_index_bar_plot(
     color85: str,
     out_png: Path,
 ) -> None:
+    """Render and export a grouped two-scenario bar chart for one index.
+
+    Args:
+        col: Indicator name used in titles and axis labels.
+        years45: Year coordinates for RCP 4.5.
+        y45: Annual values for RCP 4.5.
+        years85: Year coordinates for RCP 8.5.
+        y85: Annual values for RCP 8.5.
+        color45: Marker color for Historical + RCP 4.5.
+        color85: Marker color for Historical + RCP 8.5.
+        out_png: Destination PNG file path.
+    """
     fig = go.Figure()
 
     fig.add_trace(
@@ -104,6 +166,12 @@ def save_index_bar_plot(
 
 
 def main() -> None:
+    """Run the Snakemake two-scenario TX/TN comparison, export, and plotting step.
+
+    Raises:
+        FileNotFoundError: If either scenario's input CSV is missing.
+        ValueError: If no common indicator columns exist between scenarios.
+    """
     cfg = snakemake.config
     out_dir = Path(snakemake.params.out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
