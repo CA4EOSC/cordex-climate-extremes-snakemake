@@ -1,3 +1,10 @@
+"""Compute multi-period annual temperature indices (SU, HD, and TR) from NetCDF files.
+
+Normalizes TX and TN temperature units and time steps to daily ``degC``,
+aggregates spatial means and point-level tables, and exports compressed
+NetCDF, CSV, and TSV outputs under Snakemake execution.
+"""
+
 from pathlib import Path
 import numpy as np
 import pandas as pd
