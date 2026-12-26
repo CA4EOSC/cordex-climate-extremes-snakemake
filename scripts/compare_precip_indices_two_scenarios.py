@@ -1,3 +1,10 @@
+"""Compare annual spatial-mean precipitation indices across RCP 4.5 and RCP 8.5.
+
+Reads per-scenario spatial-mean CSV outputs (``Rx5day``, ``R20mm``, ``CDD``,
+and any other shared metrics), aligns years, exports merged combined and
+per-index TSV/CSV tables, and saves grouped Plotly bar charts as PNGs.
+"""
+
 from pathlib import Path
 import pandas as pd
 import numpy as np
@@ -5,6 +12,13 @@ import plotly.graph_objects as go
 
 
 def main() -> None:
+    """Load, merge, export, and plot two-scenario precipitation index series.
+
+    Raises:
+        FileNotFoundError: If either scenario's spatial-mean CSV is missing.
+        ValueError: If a scenario CSV lacks a ``Year``/``year`` column or no
+            common indicator columns exist between scenarios.
+    """
     out_root = Path("output_final_merged")
 
     base_dir_45 = out_root / "rcp_4.5" / "precip_indices"
