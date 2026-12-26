@@ -1,3 +1,10 @@
+"""Combine per-scenario annual climate index TXT tables into merged CSV and TSV exports.
+
+Supports both CLI execution (via ``config.yaml``) and Snakemake script
+execution, validating required configuration sections, normalizing period
+labels, deduplicating indicators, and ordering merged rows.
+"""
+
 from pathlib import Path
 import argparse
 import pandas as pd
@@ -5,6 +12,18 @@ import yaml
 
 
 def load_config(config_path: Path) -> dict:
+    """Load and validate a YAML pipeline configuration file.
+
+    Args:
+        config_path: Path to ``config.yaml``.
+
+    Returns:
+        Parsed non-empty configuration dictionary.
+
+    Raises:
+        ValueError: If ``config_path`` is ``None`` or empty/non-mapping YAML.
+        FileNotFoundError: If ``config_path`` does not exist.
+    """
     if config_path is None:
         raise ValueError("A config.yaml path is required.")
     if not config_path.exists():
@@ -20,6 +39,20 @@ def load_config(config_path: Path) -> dict:
 
 
 def _require_non_empty_str(mapping: dict, key: str, context: str) -> str:
+    """Return a stripped non-empty string for ``key`` or raise an error.
+
+    Args:
+        mapping: Dictionary to read from.
+        key: Required configuration key.
+        context: Human-readable location label for error messages.
+
+    Returns:
+        Stripped string value for ``key``.
+
+    Raises:
+        KeyError: If ``key`` is missing or ``None``.
+        ValueError: If the string value is blank.
+    """
     if key not in mapping or mapping[key] is None:
         raise KeyError(f"Missing required config key '{key}' in {context}.")
     val = str(mapping[key]).strip()
@@ -29,6 +62,20 @@ def _require_non_empty_str(mapping: dict, key: str, context: str) -> str:
 
 
 def _require_non_empty_list(mapping: dict, key: str, context: str) -> list:
+    """Return a non-empty list for ``key`` or raise an error.
+
+    Args:
+        mapping: Dictionary to read from.
+        key: Required configuration key.
+        context: Human-readable location label for error messages.
+
+    Returns:
+        List value for ``key``.
+
+    Raises:
+        KeyError: If ``key`` is missing or ``None``.
+        ValueError: If the value is not a non-empty ``list``.
+    """
     if key not in mapping or mapping[key] is None:
         raise KeyError(f"Missing required config key '{key}' in {context}.")
     val = mapping[key]
@@ -38,6 +85,20 @@ def _require_non_empty_list(mapping: dict, key: str, context: str) -> list:
 
 
 def get_combine_settings(cfg: dict) -> dict:
+    """Extract and validate ``combine_indices`` settings from ``cfg``.
+
+    Args:
+        cfg: Root pipeline configuration dictionary.
+
+    Returns:
+        Normalized settings dictionary with ``merged_dir`` as a ``Path``,
+        cleaned folder/file names, lowercase skip keywords, and uppercase
+        ``period_order`` ranks.
+
+    Raises:
+        KeyError: If required root or ``combine_indices`` keys are missing.
+        ValueError: If required lists or strings are empty.
+    """
     merged_dir_str = _require_non_empty_str(cfg, "merged_out_dir", "root config")
 
     if "combine_indices" not in cfg or not isinstance(cfg["combine_indices"], dict):
@@ -89,6 +150,20 @@ def get_combine_settings(cfg: dict) -> dict:
 
 
 def build_periods(cfg: dict) -> list[dict]:
+    """Build ordered period definitions from historical and future config entries.
+
+    Args:
+        cfg: Root pipeline configuration dictionary.
+
+    Returns:
+        List of dicts with uppercase ``"period"``, integer ``"start"``, and
+        integer ``"end"`` keys.
+
+    Raises:
+        KeyError: If historical bounds are missing when ``include_historical``
+            is true, or if a future period lacks ``"start"``/``"end"``.
+        ValueError: If ``future_periods`` is empty or malformed.
+    """
     periods = []
 
     if bool(cfg.get("include_historical", False)):
@@ -129,14 +204,40 @@ def build_periods(cfg: dict) -> list[dict]:
 
 
 def clean_colname(name) -> str:
+    """Normalize a column header to a trimmed string.
+
+    Args:
+        name: Raw column label.
+
+    Returns:
+        Trimmed string representation of ``name``.
+    """
     return str(name).strip()
 
 
 def canonical_indicator_name(name) -> str:
+    """Normalize an indicator name to an uppercase canonical key.
+
+    Args:
+        name: Raw indicator column name.
+
+    Returns:
+        Uppercase trimmed indicator identifier.
+    """
     return str(name).strip().upper()
 
 
 def period_for_year(year, periods: list[dict]) -> str:
+    """Return the period label whose inclusive year range contains ``year``.
+
+    Args:
+        year: Calendar year value convertible to ``int``.
+        periods: Sequence of period dicts with ``"start"``, ``"end"``, and
+            ``"period"`` keys.
+
+    Returns:
+        Matching period label, or ``"unknown"`` if no range matches.
+    """
     yr = int(year)
     for p in periods:
         if p["start"] <= yr <= p["end"]:
@@ -145,6 +246,20 @@ def period_for_year(year, periods: list[dict]) -> str:
 
 
 def normalize_period_value(value, periods: list[dict], year=None) -> str:
+    """Normalize a raw ``Period`` cell to a configured period label.
+
+    Matches exact labels, ``"<start>-<end>"`` strings, and ``"HIST"``/
+    ``"HISTORICAL"`` aliases before falling back to :func:`period_for_year`
+    when ``year`` is provided.
+
+    Args:
+        value: Raw period value from an input table.
+        periods: Configured period definitions.
+        year: Optional calendar year fallback for missing or unmatched values.
+
+    Returns:
+        Normalized uppercase period label or ``"unknown"``.
+    """
     if pd.isna(value) or str(value).strip() == "":
         if year is not None:
             return period_for_year(year, periods)
@@ -167,11 +282,32 @@ def normalize_period_value(value, periods: list[dict], year=None) -> str:
 
 
 def should_skip_file(fp: Path, skip_keywords: list[str]) -> bool:
+    """Return whether a file's lowercase name contains any skip keyword.
+
+    Args:
+        fp: File path to evaluate.
+        skip_keywords: Lowercase substring filters.
+
+    Returns:
+        ``True`` if any keyword matches ``fp.name.lower()``, else ``False``.
+    """
     name = fp.name.lower()
     return any(k in name for k in skip_keywords)
 
 
 def read_index_txt(fp: Path, periods: list[dict]):
+    """Read, validate, normalize, and sort a tab-delimited index file.
+
+    Args:
+        fp: Path to the input ``.txt`` table.
+        periods: Configured period definitions used to fill or normalize
+            ``Period`` values.
+
+    Returns:
+        Cleaned ``pandas.DataFrame`` with ``Year``, ``Period``, and numeric
+        indicator columns, or ``None`` if ``Year`` or indicator columns are
+        missing.
+    """
     df = pd.read_csv(fp, sep="\t")
     df.columns = [clean_colname(c) for c in df.columns]
 
@@ -218,6 +354,30 @@ def combine_for_scenario(
     out_txt_override: Path | None = None,
     out_csv_override: Path | None = None,
 ) -> bool:
+    """Merge eligible annual index TXT files for one scenario into TSV and CSV.
+
+    Discovers or accepts explicit ``.txt`` files, skips filtered filenames and
+    duplicate canonical indicators, outer-joins series on ``("Year", "Period")``,
+    sorts rows by year and configured period rank, and writes outputs.
+
+    Args:
+        scenario: Climate scenario identifier.
+        base_dir: Root directory containing per-scenario subdirectories.
+        index_folders: Subfolder names scanned for ``.txt`` files when
+            ``explicit_txt_files`` is ``None``.
+        out_folder_name: Output subfolder name under ``base_dir / scenario``.
+        out_txt_name: Default TSV output filename.
+        out_csv_name: Default CSV output filename.
+        skip_keywords: Lowercase substrings excluded from input discovery.
+        period_order: Mapping from uppercase period label to sort priority.
+        periods: Configured period definitions.
+        explicit_txt_files: Optional explicit list of input ``.txt`` paths.
+        out_txt_override: Optional full destination path for TSV output.
+        out_csv_override: Optional full destination path for CSV output.
+
+    Returns:
+        ``True`` if merged TSV and CSV files were written, else ``False``.
+    """
     print()
     print("=" * 70)
     print(f"Scenario: {scenario}")
@@ -333,6 +493,15 @@ def combine_for_scenario(
 
 
 def run_from_snakemake(smk) -> None:
+    """Execute scenario index combination from a Snakemake script context.
+
+    Args:
+        smk: Snakemake object providing ``config``, ``wildcards``,
+            ``params``, ``input``, and ``output``.
+
+    Raises:
+        RuntimeError: If Snakemake config is missing or combination fails.
+    """
     if not hasattr(smk, "config") or not smk.config:
         raise RuntimeError(
             "Snakemake config is missing; config.yaml must be loaded by the workflow."

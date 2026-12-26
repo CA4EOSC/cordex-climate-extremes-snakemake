@@ -1,3 +1,10 @@
+"""Compare annual spatial-mean climate indices across two RCP scenarios with Plotly bars.
+
+Aligns two scenario CSV tables on ``Year``, exports merged combined and
+per-index TSV/CSV series, counts missing values, and renders grouped,
+overlaid, or stacked bar charts (with optional PNG export and JSON overrides).
+"""
+
 import argparse
 import json
 from pathlib import Path
@@ -7,6 +14,13 @@ import plotly.graph_objects as go
 
 
 def parse_args() -> argparse.Namespace:
+    """Parse CLI arguments for two-scenario index comparison and plotting.
+
+    Returns:
+        Parsed ``argparse.Namespace`` containing input CSV paths, output
+        directory, series labels/colors, bar layout options, PNG export
+        settings, and an optional JSON config override path.
+    """
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--in-csv-45", required=True, type=Path)
     parser.add_argument("--in-csv-85", required=True, type=Path)
@@ -32,6 +46,22 @@ def parse_args() -> argparse.Namespace:
 
 
 def load_and_standardise(csv_path: Path, label: str) -> pd.DataFrame:
+    """Load a scenario CSV, standardize its year column, and sort ascending.
+
+    Normalizes lowercase ``"year"`` to ``"Year"``, coerces years to integers,
+    drops rows with non-numeric years, and returns a sorted DataFrame.
+
+    Args:
+        csv_path: Path to the input annual index CSV file.
+        label: Scenario label used in error messages.
+
+    Returns:
+        Cleaned ``pandas.DataFrame`` sorted by integer ``"Year"``.
+
+    Raises:
+        FileNotFoundError: If ``csv_path`` does not exist.
+        ValueError: If neither ``"Year"`` nor ``"year"`` is present.
+    """
     if not csv_path.exists():
         raise FileNotFoundError(f"Missing input CSV for {label}: {csv_path}")
 
@@ -48,16 +78,39 @@ def load_and_standardise(csv_path: Path, label: str) -> pd.DataFrame:
 
 
 def safe_filename(name: str) -> str:
+    """Sanitize an indicator name for safe use in output filenames.
+
+    Args:
+        name: Raw indicator or label string.
+
+    Returns:
+        String with non-alphanumeric characters (outside ``_``, ``-``, ``.``)
+        replaced by ``"_"``.
+    """
     return "".join(ch if ch.isalnum() or ch in ("_", "-", ".") else "_" for ch in name)
 
 
 def count_nans(series: np.ndarray) -> int:
+    """Count missing/non-finite entries in a 1D array.
+
+    Args:
+        series: Input NumPy array (numeric or object/categorical).
+
+    Returns:
+        Number of ``NaN`` (for numeric dtypes) or ``NA`` entries.
+    """
     if np.issubdtype(series.dtype, np.number):
         return int(np.isnan(series).sum())
     return int(pd.isna(series).sum())
 
 
 def main() -> None:
+    """Run CLI/JSON-configured two-scenario comparison, table export, and plotting.
+
+    Raises:
+        ValueError: If no common climate index columns exist between the two
+            input CSVs.
+    """
     args = parse_args()
     if args.config_json and args.config_json.exists():
         cfg = json.loads(args.config_json.read_text(encoding="utf-8"))

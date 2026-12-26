@@ -1,3 +1,9 @@
+"""Plot and export single-scenario annual spatial-mean climate time series.
+
+Reads ``annual_timeseries_spatial_mean.csv`` under Snakemake execution, writes
+a combined TSV table and per-variable TSV series, and renders Plotly bar or
+line-and-marker PNG charts for each indicator column.
+"""
 from pathlib import Path
 import numpy as np
 import pandas as pd
@@ -5,6 +11,13 @@ import plotly.graph_objects as go
 
 
 def main():
+    """Load spatial-mean CSV data, export TSV tables, and save Plotly charts.
+
+    Raises:
+        FileNotFoundError: If ``snakemake.input.csv`` does not exist.
+        ValueError: If the CSV lacks a ``"year"`` column or has no variable
+            columns besides ``"year"``.
+    """
     in_csv = Path(snakemake.input.csv)
 
     if not in_csv.exists():

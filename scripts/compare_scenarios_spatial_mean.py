@@ -1,9 +1,24 @@
+"""Compare annual spatial-mean climate indices across selected Snakemake scenarios.
+
+Reads per-scenario ``annual_timeseries_spatial_mean.csv`` tables, aligns
+common indicator columns on ``Year``, exports merged combined and per-index
+TSV files, and renders grouped Plotly bar charts (with best-effort PNG export).
+"""
+
 from pathlib import Path
 import pandas as pd
 import plotly.graph_objects as go
 
 
 def main():
+    """Load, merge, export, and plot multi-scenario annual index time series.
+
+    Raises:
+        ValueError: If no scenarios are selected, a CSV lacks a ``year``
+            column, or no common indicator columns exist across scenarios.
+        FileNotFoundError: If any selected scenario's spatial-mean CSV is
+            missing.
+    """
     root_dir = Path(snakemake.params.root_dir)
     selected_scenarios = list(snakemake.config.get("selected_scenarios", []))
 

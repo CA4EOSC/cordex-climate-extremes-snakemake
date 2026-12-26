@@ -1,3 +1,10 @@
+"""Compute Warm Spell Duration Index (WSDI) and smoothed TX90p thresholds from NetCDF files.
+
+Normalizes daily maximum temperature units, optionally strips leap days, builds
+a calendar-wrapped day-of-year percentile climatology, counts consecutive warm
+spells, and exports compressed NetCDF, CSV, and TSV outputs under Snakemake.
+"""
+
 from pathlib import Path
 import xarray as xr
 import pandas as pd
@@ -5,6 +12,21 @@ import numpy as np
 
 
 def find_main_variable(ds: xr.Dataset) -> str:
+    """Identify the primary ``time``-indexed temperature variable in a Dataset.
+
+    Filters ``ds.data_vars`` to variables with a ``"time"`` dimension, returns
+    the sole match if unambiguous, and otherwise scores candidates by
+    case-insensitive maximum-temperature keywords.
+
+    Args:
+        ds: Input ``xarray.Dataset`` to inspect.
+
+    Returns:
+        Name of the selected temperature variable in ``ds``.
+
+    Raises:
+        ValueError: If no variable in ``ds`` has a ``"time"`` dimension.
+    """
     candidates = [var for var in ds.data_vars if "time" in ds[var].dims]
     if not candidates:
         raise ValueError(
@@ -23,6 +45,19 @@ def find_main_variable(ds: xr.Dataset) -> str:
 
 
 def to_celsius_if_needed(da: xr.DataArray) -> xr.DataArray:
+    """Convert a temperature DataArray from Kelvin to Celsius when indicated.
+
+    Checks ``units`` metadata first, then falls back to a first-timestep spatial
+    mean heuristic (converting when greater than ``100``), preserving
+    attributes and setting ``units`` to ``"C"`` on conversion.
+
+    Args:
+        da: Input ``xarray.DataArray`` with a ``"time"`` dimension.
+
+    Returns:
+        Temperature ``DataArray`` in Celsius (or ``da`` unchanged if already
+        in Celsius or auto-detection fails).
+    """
     units = str(da.attrs.get("units", "")).strip().lower()
     if units in {"k", "kelvin"}:
         out = da - 273.15
@@ -48,6 +83,16 @@ def to_celsius_if_needed(da: xr.DataArray) -> xr.DataArray:
 def remove_leap_day_if_needed(
     da: xr.DataArray, drop_leap_day: bool = True
 ) -> xr.DataArray:
+    """Optionally drop February 29 records from a ``time``-indexed DataArray.
+
+    Args:
+        da: Input ``xarray.DataArray`` with a ``"time"`` coordinate.
+        drop_leap_day: Whether to filter out February 29 timestamps.
+
+    Returns:
+        Filtered ``DataArray`` (or ``da`` unchanged when ``drop_leap_day`` is
+        false).
+    """
     if not drop_leap_day:
         return da
 
@@ -59,6 +104,17 @@ def remove_leap_day_if_needed(
 
 
 def add_noleap_dayofyear(da: xr.DataArray) -> xr.DataArray:
+    """Attach a ``doy_noleap`` coordinate mapping leap-year dates after Feb 28.
+
+    Shifts ``dayofyear`` back by one for dates after February on leap years so
+    climatological day-of-year indexing aligns on a 365-day calendar.
+
+    Args:
+        da: Input ``xarray.DataArray`` with a ``"time"`` coordinate.
+
+    Returns:
+        Copy/view of ``da`` with the ``doy_noleap`` coordinate assigned.
+    """
     month = da["time"].dt.month
     doy = da["time"].dt.dayofyear
     is_leap = da["time"].dt.is_leap_year
@@ -68,6 +124,15 @@ def add_noleap_dayofyear(da: xr.DataArray) -> xr.DataArray:
 
 
 def spatial_mean_over_non_year_dims(da: xr.DataArray) -> xr.DataArray:
+    """Average a DataArray over all dimensions except ``year``.
+
+    Args:
+        da: Input ``xarray.DataArray``.
+
+    Returns:
+        Spatially averaged ``DataArray``, or ``da`` unchanged if no
+        non-``"year"`` dimensions exist.
+    """
     dims_to_mean = [d for d in da.dims if d != "year"]
     if dims_to_mean:
         return da.mean(dim=dims_to_mean, skipna=True)
@@ -75,6 +140,15 @@ def spatial_mean_over_non_year_dims(da: xr.DataArray) -> xr.DataArray:
 
 
 def count_days_in_runs(bool_1d: np.ndarray, min_run: int = 6) -> int:
+    """Count total true days belonging to consecutive runs of at least ``min_run``.
+
+    Args:
+        bool_1d: 1D boolean-like array of daily threshold exceedances.
+        min_run: Minimum consecutive true-day streak length to include.
+
+    Returns:
+        Total number of days in qualifying runs.
+    """
     total = 0
     run_len = 0
 
@@ -97,6 +171,23 @@ def build_smoothed_percentile_threshold(
     percentile: float = 90,
     window: int = 5,
 ) -> xr.DataArray:
+    """Compute a circularly smoothed day-of-year temperature percentile threshold.
+
+    Groups ``tx_da`` by ``doy_noleap``, evaluates the requested quantile, wraps
+    end-of-year and start-of-year values across the calendar boundary, applies
+    a centered rolling mean of width ``window``, and trims back to the original
+    day-of-year range.
+
+    Args:
+        tx_da: Daily maximum temperature ``DataArray`` with ``"time"`` and
+            optional ``doy_noleap`` coordinates.
+        percentile: Percentile rank in ``[0, 100]`` (default ``90``).
+        window: Centered rolling window length in days across ``doy_noleap``.
+
+    Returns:
+        Smoothed ``DataArray`` named ``"TX90p_threshold"`` indexed by
+        ``doy_noleap``.
+    """
     if "doy_noleap" not in tx_da.coords:
         tx_da = add_noleap_dayofyear(tx_da)
 
@@ -143,6 +234,26 @@ def open_temperature_file(
     end_year: int,
     drop_leap_day: bool = True,
 ) -> xr.DataArray:
+    """Open, normalize, subset, and load a daily maximum temperature NetCDF file.
+
+    Selects the main ``time``-indexed variable, converts Kelvin to Celsius if
+    needed, optionally removes leap days, attaches ``doy_noleap``, filters
+    inclusively to ``[start_year, end_year]``, and closes the dataset handle.
+
+    Args:
+        nc_path: Path to the input temperature NetCDF file.
+        start_year: First calendar year to retain.
+        end_year: Last calendar year to retain.
+        drop_leap_day: Whether to drop February 29 records.
+
+    Returns:
+        Loaded ``xarray.DataArray`` for the requested period.
+
+    Raises:
+        FileNotFoundError: If ``nc_path`` does not exist.
+        ValueError: If the selected variable lacks ``"time"`` or no time steps
+            fall within ``[start_year, end_year]``.
+    """
     if not nc_path.exists():
         raise FileNotFoundError(f"Missing file: {nc_path}")
 
@@ -183,6 +294,26 @@ def compute_wsdi_with_threshold(
     threshold_doy: xr.DataArray,
     min_run: int = 6,
 ) -> xr.DataArray:
+    """Compute annual Warm Spell Duration Index (WSDI) against a DOY threshold.
+
+    Aligns ``threshold_doy`` to each day's ``doy_noleap``, flags exceedances
+    (``tx > threshold_daily``), and counts days in runs of at least ``min_run``
+    consecutive warm days per year and spatial point.
+
+    Args:
+        tx: Daily maximum temperature ``DataArray`` with ``"time"`` and at
+            least one spatial dimension.
+        threshold_doy: Day-of-year threshold ``DataArray`` indexed by
+            ``doy_noleap``.
+        min_run: Minimum consecutive warm-day run length (default ``6``).
+
+    Returns:
+        Annual ``WSDI`` ``DataArray`` indexed by ``"year"`` and spatial
+        dimensions with ``units="days"``.
+
+    Raises:
+        ValueError: If ``tx`` has no spatial/point dimensions beyond ``"time"``.
+    """
     if "doy_noleap" not in tx.coords:
         tx = add_noleap_dayofyear(tx)
 
@@ -232,6 +363,14 @@ def compute_wsdi_with_threshold(
 
 
 def sort_and_remove_duplicate_years(da: xr.DataArray) -> xr.DataArray:
+    """Sort an annual DataArray by ``year`` and retain the first duplicate.
+
+    Args:
+        da: Annual ``xarray.DataArray`` indexed by ``"year"``.
+
+    Returns:
+        Deduplicated ``DataArray`` sorted ascending along ``"year"``.
+    """
     da = da.sortby("year")
     values = da["year"].values
     _, unique_idx = np.unique(values, return_index=True)
@@ -240,6 +379,14 @@ def sort_and_remove_duplicate_years(da: xr.DataArray) -> xr.DataArray:
 
 
 def combine_dataarrays(dataarrays):
+    """Concatenate annual DataArrays along ``year`` and deduplicate years.
+
+    Args:
+        dataarrays: Sequence of annual ``xarray.DataArray`` objects.
+
+    Returns:
+        Combined ``DataArray`` ordered by ``"year"`` with unique years.
+    """
     combined = xr.concat(
         dataarrays,
         dim="year",
@@ -251,6 +398,16 @@ def combine_dataarrays(dataarrays):
 
 
 def period_for_year(year: int, periods: list) -> str:
+    """Return the period label whose inclusive year range contains ``year``.
+
+    Args:
+        year: Calendar year to classify.
+        periods: Sequence of period dicts with ``"start"``, ``"end"``, and
+            ``"period"`` keys.
+
+    Returns:
+        Matching period label, or ``"unknown"`` if none match.
+    """
     for p in periods:
         if p["start"] <= int(year) <= p["end"]:
             return p["period"]
@@ -258,6 +415,22 @@ def period_for_year(year: int, periods: list) -> str:
 
 
 def annual_points_to_dataframe(da: xr.DataArray, periods: list) -> pd.DataFrame:
+    """Convert an annual spatial DataArray into a point-level DataFrame.
+
+    Stacks non-``"year"`` dimensions into ``point_0``, ``point_1``, ...
+    columns, sets the index name to ``"Year"``, and inserts a ``"Period"``
+    column at position 0.
+
+    Args:
+        da: Annual ``xarray.DataArray`` containing a ``"year"`` dimension.
+        periods: Period definitions forwarded to :func:`period_for_year`.
+
+    Returns:
+        DataFrame indexed by ``"Year"`` with ``"Period"`` and point columns.
+
+    Raises:
+        ValueError: If ``da`` does not have a ``"year"`` dimension.
+    """
     if "year" not in da.dims:
         raise ValueError("DataArray does not have dimension 'year'.")
 
@@ -276,6 +449,17 @@ def annual_points_to_dataframe(da: xr.DataArray, periods: list) -> pd.DataFrame:
 
 
 def threshold_to_dataframe(threshold_doy: xr.DataArray) -> pd.DataFrame:
+    """Convert a day-of-year threshold DataArray into a DataFrame.
+
+    Stacks any non-``doy_noleap`` dimensions into ``point_0``, ``point_1``, ...
+    columns and indexes by ``"DayOfYear"``.
+
+    Args:
+        threshold_doy: Threshold ``DataArray`` indexed by ``doy_noleap``.
+
+    Returns:
+        DataFrame indexed by ``"DayOfYear"``.
+    """
     spatial_dims = [d for d in threshold_doy.dims if d != "doy_noleap"]
     if not spatial_dims:
         df = threshold_doy.to_pandas().to_frame(name="TX90p_threshold")
@@ -289,11 +473,30 @@ def threshold_to_dataframe(threshold_doy: xr.DataArray) -> pd.DataFrame:
 
 
 def save_netcdf_compressed(ds: xr.Dataset, out_path: Path) -> None:
+    """Write an xarray Dataset to NetCDF using zlib compression.
+
+    Args:
+        ds: Dataset to serialize.
+        out_path: Destination NetCDF file path.
+    """
     encoding = {var: {"zlib": True, "complevel": 4} for var in ds.data_vars}
     ds.to_netcdf(out_path, encoding=encoding)
 
 
 def build_scenario_periods(cfg: dict, scenario_name: str) -> list:
+    """Build ordered period specs and cropped TX paths for a scenario.
+
+    Optionally prepends a ``HIST`` entry from ``hist_dir`` and appends future
+    period definitions from ``cfg`` using scenario-specific output directories.
+
+    Args:
+        cfg: Pipeline configuration dictionary.
+        scenario_name: Climate scenario identifier (e.g., ``"rcp_4.5"``).
+
+    Returns:
+        List of period dicts containing ``"period"``, ``"start"``, ``"end"``,
+        and ``"path"``.
+    """
     hist_dir = Path(cfg.get("hist_dir", "output_cropped"))
     tx_prefix = cfg.get("tx_filename", "maximum_2m_temperature_in_the_last_24_hours")
     scenario_cfg = cfg.get("scenarios", {}).get(scenario_name, {})
@@ -344,6 +547,18 @@ def build_scenario_periods(cfg: dict, scenario_name: str) -> list:
 
 
 def main() -> None:
+    """Run the Snakemake WSDI workflow for a single scenario wildcard.
+
+    Builds the historical smoothed ``TX90p_threshold`` climatology, exports it
+    as CSV/TSV/NetCDF, computes annual ``WSDI`` for each available period,
+    merges results across periods, writes spatial-mean and point-level tables
+    plus a compressed NetCDF dataset, and logs summary diagnostics.
+
+    Raises:
+        ValueError: If no periods are available or none could be processed.
+        FileNotFoundError: If a required period file is missing and
+            ``require_all_periods`` is true.
+    """
     cfg = snakemake.config
     scenario_name = snakemake.wildcards.scenario
 

@@ -1,3 +1,11 @@
+"""Convert climate index NetCDF datasets to CF-1.8 ``(time, lat, lon)`` NetCDFs.
+
+Normalizes time coordinates, unstacks point-indexed datasets onto regular
+latitude/longitude grids, standardizes ``CDD_cooling`` to ``CDD``, attaches
+EPSG:4326 ``spatial_ref`` grid mapping metadata, and writes compressed
+``float32`` NetCDF outputs under Snakemake execution.
+"""
+
 from pathlib import Path
 import numpy as np
 import pandas as pd
@@ -5,11 +13,28 @@ import xarray as xr
 
 
 def scenario_suffix(scenario: str) -> str:
+    """Return the normalized filename suffix for a climate scenario name.
+
+    Args:
+        scenario: Scenario identifier (e.g., ``"rcp_4.5"`` or ``"ssp2-4.5"``).
+
+    Returns:
+        Normalized suffix string (``"rcp_45"`` or ``"rcp_85"`` for known RCP
+        keys, otherwise sanitized with dots removed and hyphens replaced).
+    """
     mapping = {"rcp_4.5": "rcp_45", "rcp_8.5": "rcp_85"}
     return mapping.get(scenario, scenario.replace(".", "").replace("-", "_"))
 
 
 def rename_cdd_cooling_to_cdd(ds: xr.Dataset) -> xr.Dataset:
+    """Rename ``CDD_cooling`` to ``CDD`` and ensure CF-friendly attributes.
+
+    Args:
+        ds: Input ``xarray.Dataset`` that may contain ``"CDD_cooling"``.
+
+    Returns:
+        Dataset with ``"CDD_cooling"`` renamed to ``"CDD"`` when present.
+    """
     if "CDD_cooling" in ds.data_vars:
         ds = ds.rename({"CDD_cooling": "CDD"})
         ds["CDD"].attrs["long_name"] = "Annual Cooling Degree Days"
@@ -18,6 +43,24 @@ def rename_cdd_cooling_to_cdd(ds: xr.Dataset) -> xr.Dataset:
 
 
 def convert_dataset(ds: xr.Dataset) -> xr.Dataset:
+    """Convert a climate index Dataset to CF-1.8 ``(time, lat, lon)`` format.
+
+    Transposes already-gridded datasets to ``("time", "lat", "lon")`` or
+    reconstructs a regular grid from point-indexed coordinates, renames
+    ``CDD_cooling`` to ``CDD``, attaches EPSG:4326 ``spatial_ref`` metadata,
+    and appends a conversion entry to ``history``.
+
+    Args:
+        ds: Source ``xarray.Dataset`` with a ``year`` or ``time`` dimension and
+            either ``lat``/``lon`` dimensions or ``points``/``point`` dims.
+
+    Returns:
+        Converted CF-1.8 ``xarray.Dataset`` with ``grid_mapping`` attributes.
+
+    Raises:
+        ValueError: If time/spatial dimensions are missing, coordinates are
+            incomplete or mismatched, or a point cannot be mapped to the grid.
+    """
     if "year" in ds.dims:
         time_values = pd.to_datetime([f"{int(y)}-01-01" for y in ds["year"].values])
         time_dim = "year"
@@ -115,6 +158,12 @@ def convert_dataset(ds: xr.Dataset) -> xr.Dataset:
 
 
 def run_from_snakemake(snakemake) -> None:
+    """Convert paired Snakemake NetCDF inputs into compressed CF-1.8 outputs.
+
+    Args:
+        snakemake: Snakemake execution object providing ``wildcards``,
+            ``input``, and ``output`` attributes.
+    """
     scenario = snakemake.wildcards.scenario
     suffix = scenario_suffix(scenario)
     for in_file, out_file in zip(snakemake.input, snakemake.output):
