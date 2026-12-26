@@ -1,3 +1,10 @@
+"""Compute Warm Spell Duration Index (WSDI) and smoothed TX90p thresholds from NetCDF files.
+
+Normalizes daily maximum temperature units, optionally strips leap days, builds
+a calendar-wrapped day-of-year percentile climatology, counts consecutive warm
+spells, and exports compressed NetCDF, CSV, and TSV outputs under Snakemake.
+"""
+
 from pathlib import Path
 import xarray as xr
 import pandas as pd
@@ -5,6 +12,21 @@ import numpy as np
 
 
 def find_main_variable(ds: xr.Dataset) -> str:
+    """Identify the primary ``time``-indexed temperature variable in a Dataset.
+
+    Filters ``ds.data_vars`` to variables with a ``"time"`` dimension, returns
+    the sole match if unambiguous, and otherwise scores candidates by
+    case-insensitive maximum-temperature keywords.
+
+    Args:
+        ds: Input ``xarray.Dataset`` to inspect.
+
+    Returns:
+        Name of the selected temperature variable in ``ds``.
+
+    Raises:
+        ValueError: If no variable in ``ds`` has a ``"time"`` dimension.
+    """
     candidates = [var for var in ds.data_vars if "time" in ds[var].dims]
     if not candidates:
         raise ValueError(
@@ -23,6 +45,19 @@ def find_main_variable(ds: xr.Dataset) -> str:
 
 
 def to_celsius_if_needed(da: xr.DataArray) -> xr.DataArray:
+    """Convert a temperature DataArray from Kelvin to Celsius when indicated.
+
+    Checks ``units`` metadata first, then falls back to a first-timestep spatial
+    mean heuristic (converting when greater than ``100``), preserving
+    attributes and setting ``units`` to ``"C"`` on conversion.
+
+    Args:
+        da: Input ``xarray.DataArray`` with a ``"time"`` dimension.
+
+    Returns:
+        Temperature ``DataArray`` in Celsius (or ``da`` unchanged if already
+        in Celsius or auto-detection fails).
+    """
     units = str(da.attrs.get("units", "")).strip().lower()
     if units in {"k", "kelvin"}:
         out = da - 273.15
@@ -48,6 +83,16 @@ def to_celsius_if_needed(da: xr.DataArray) -> xr.DataArray:
 def remove_leap_day_if_needed(
     da: xr.DataArray, drop_leap_day: bool = True
 ) -> xr.DataArray:
+    """Optionally drop February 29 records from a ``time``-indexed DataArray.
+
+    Args:
+        da: Input ``xarray.DataArray`` with a ``"time"`` coordinate.
+        drop_leap_day: Whether to filter out February 29 timestamps.
+
+    Returns:
+        Filtered ``DataArray`` (or ``da`` unchanged when ``drop_leap_day`` is
+        false).
+    """
     if not drop_leap_day:
         return da
 
@@ -59,6 +104,17 @@ def remove_leap_day_if_needed(
 
 
 def add_noleap_dayofyear(da: xr.DataArray) -> xr.DataArray:
+    """Attach a ``doy_noleap`` coordinate mapping leap-year dates after Feb 28.
+
+    Shifts ``dayofyear`` back by one for dates after February on leap years so
+    climatological day-of-year indexing aligns on a 365-day calendar.
+
+    Args:
+        da: Input ``xarray.DataArray`` with a ``"time"`` coordinate.
+
+    Returns:
+        Copy/view of ``da`` with the ``doy_noleap`` coordinate assigned.
+    """
     month = da["time"].dt.month
     doy = da["time"].dt.dayofyear
     is_leap = da["time"].dt.is_leap_year
@@ -68,6 +124,15 @@ def add_noleap_dayofyear(da: xr.DataArray) -> xr.DataArray:
 
 
 def spatial_mean_over_non_year_dims(da: xr.DataArray) -> xr.DataArray:
+    """Average a DataArray over all dimensions except ``year``.
+
+    Args:
+        da: Input ``xarray.DataArray``.
+
+    Returns:
+        Spatially averaged ``DataArray``, or ``da`` unchanged if no
+        non-``"year"`` dimensions exist.
+    """
     dims_to_mean = [d for d in da.dims if d != "year"]
     if dims_to_mean:
         return da.mean(dim=dims_to_mean, skipna=True)
@@ -75,6 +140,15 @@ def spatial_mean_over_non_year_dims(da: xr.DataArray) -> xr.DataArray:
 
 
 def count_days_in_runs(bool_1d: np.ndarray, min_run: int = 6) -> int:
+    """Count total true days belonging to consecutive runs of at least ``min_run``.
+
+    Args:
+        bool_1d: 1D boolean-like array of daily threshold exceedances.
+        min_run: Minimum consecutive true-day streak length to include.
+
+    Returns:
+        Total number of days in qualifying runs.
+    """
     total = 0
     run_len = 0
 
@@ -97,6 +171,23 @@ def build_smoothed_percentile_threshold(
     percentile: float = 90,
     window: int = 5,
 ) -> xr.DataArray:
+    """Compute a circularly smoothed day-of-year temperature percentile threshold.
+
+    Groups ``tx_da`` by ``doy_noleap``, evaluates the requested quantile, wraps
+    end-of-year and start-of-year values across the calendar boundary, applies
+    a centered rolling mean of width ``window``, and trims back to the original
+    day-of-year range.
+
+    Args:
+        tx_da: Daily maximum temperature ``DataArray`` with ``"time"`` and
+            optional ``doy_noleap`` coordinates.
+        percentile: Percentile rank in ``[0, 100]`` (default ``90``).
+        window: Centered rolling window length in days across ``doy_noleap``.
+
+    Returns:
+        Smoothed ``DataArray`` named ``"TX90p_threshold"`` indexed by
+        ``doy_noleap``.
+    """
     if "doy_noleap" not in tx_da.coords:
         tx_da = add_noleap_dayofyear(tx_da)
 
@@ -143,6 +234,26 @@ def open_temperature_file(
     end_year: int,
     drop_leap_day: bool = True,
 ) -> xr.DataArray:
+    """Open, normalize, subset, and load a daily maximum temperature NetCDF file.
+
+    Selects the main ``time``-indexed variable, converts Kelvin to Celsius if
+    needed, optionally removes leap days, attaches ``doy_noleap``, filters
+    inclusively to ``[start_year, end_year]``, and closes the dataset handle.
+
+    Args:
+        nc_path: Path to the input temperature NetCDF file.
+        start_year: First calendar year to retain.
+        end_year: Last calendar year to retain.
+        drop_leap_day: Whether to drop February 29 records.
+
+    Returns:
+        Loaded ``xarray.DataArray`` for the requested period.
+
+    Raises:
+        FileNotFoundError: If ``nc_path`` does not exist.
+        ValueError: If the selected variable lacks ``"time"`` or no time steps
+            fall within ``[start_year, end_year]``.
+    """
     if not nc_path.exists():
         raise FileNotFoundError(f"Missing file: {nc_path}")
 
