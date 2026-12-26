@@ -294,6 +294,26 @@ def compute_wsdi_with_threshold(
     threshold_doy: xr.DataArray,
     min_run: int = 6,
 ) -> xr.DataArray:
+    """Compute annual Warm Spell Duration Index (WSDI) against a DOY threshold.
+
+    Aligns ``threshold_doy`` to each day's ``doy_noleap``, flags exceedances
+    (``tx > threshold_daily``), and counts days in runs of at least ``min_run``
+    consecutive warm days per year and spatial point.
+
+    Args:
+        tx: Daily maximum temperature ``DataArray`` with ``"time"`` and at
+            least one spatial dimension.
+        threshold_doy: Day-of-year threshold ``DataArray`` indexed by
+            ``doy_noleap``.
+        min_run: Minimum consecutive warm-day run length (default ``6``).
+
+    Returns:
+        Annual ``WSDI`` ``DataArray`` indexed by ``"year"`` and spatial
+        dimensions with ``units="days"``.
+
+    Raises:
+        ValueError: If ``tx`` has no spatial/point dimensions beyond ``"time"``.
+    """
     if "doy_noleap" not in tx.coords:
         tx = add_noleap_dayofyear(tx)
 
@@ -343,6 +363,14 @@ def compute_wsdi_with_threshold(
 
 
 def sort_and_remove_duplicate_years(da: xr.DataArray) -> xr.DataArray:
+    """Sort an annual DataArray by ``year`` and retain the first duplicate.
+
+    Args:
+        da: Annual ``xarray.DataArray`` indexed by ``"year"``.
+
+    Returns:
+        Deduplicated ``DataArray`` sorted ascending along ``"year"``.
+    """
     da = da.sortby("year")
     values = da["year"].values
     _, unique_idx = np.unique(values, return_index=True)
@@ -351,6 +379,14 @@ def sort_and_remove_duplicate_years(da: xr.DataArray) -> xr.DataArray:
 
 
 def combine_dataarrays(dataarrays):
+    """Concatenate annual DataArrays along ``year`` and deduplicate years.
+
+    Args:
+        dataarrays: Sequence of annual ``xarray.DataArray`` objects.
+
+    Returns:
+        Combined ``DataArray`` ordered by ``"year"`` with unique years.
+    """
     combined = xr.concat(
         dataarrays,
         dim="year",
@@ -362,6 +398,16 @@ def combine_dataarrays(dataarrays):
 
 
 def period_for_year(year: int, periods: list) -> str:
+    """Return the period label whose inclusive year range contains ``year``.
+
+    Args:
+        year: Calendar year to classify.
+        periods: Sequence of period dicts with ``"start"``, ``"end"``, and
+            ``"period"`` keys.
+
+    Returns:
+        Matching period label, or ``"unknown"`` if none match.
+    """
     for p in periods:
         if p["start"] <= int(year) <= p["end"]:
             return p["period"]
@@ -369,6 +415,22 @@ def period_for_year(year: int, periods: list) -> str:
 
 
 def annual_points_to_dataframe(da: xr.DataArray, periods: list) -> pd.DataFrame:
+    """Convert an annual spatial DataArray into a point-level DataFrame.
+
+    Stacks non-``"year"`` dimensions into ``point_0``, ``point_1``, ...
+    columns, sets the index name to ``"Year"``, and inserts a ``"Period"``
+    column at position 0.
+
+    Args:
+        da: Annual ``xarray.DataArray`` containing a ``"year"`` dimension.
+        periods: Period definitions forwarded to :func:`period_for_year`.
+
+    Returns:
+        DataFrame indexed by ``"Year"`` with ``"Period"`` and point columns.
+
+    Raises:
+        ValueError: If ``da`` does not have a ``"year"`` dimension.
+    """
     if "year" not in da.dims:
         raise ValueError("DataArray does not have dimension 'year'.")
 
