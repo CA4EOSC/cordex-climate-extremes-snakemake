@@ -449,6 +449,17 @@ def annual_points_to_dataframe(da: xr.DataArray, periods: list) -> pd.DataFrame:
 
 
 def threshold_to_dataframe(threshold_doy: xr.DataArray) -> pd.DataFrame:
+    """Convert a day-of-year threshold DataArray into a DataFrame.
+
+    Stacks any non-``doy_noleap`` dimensions into ``point_0``, ``point_1``, ...
+    columns and indexes by ``"DayOfYear"``.
+
+    Args:
+        threshold_doy: Threshold ``DataArray`` indexed by ``doy_noleap``.
+
+    Returns:
+        DataFrame indexed by ``"DayOfYear"``.
+    """
     spatial_dims = [d for d in threshold_doy.dims if d != "doy_noleap"]
     if not spatial_dims:
         df = threshold_doy.to_pandas().to_frame(name="TX90p_threshold")
@@ -462,11 +473,30 @@ def threshold_to_dataframe(threshold_doy: xr.DataArray) -> pd.DataFrame:
 
 
 def save_netcdf_compressed(ds: xr.Dataset, out_path: Path) -> None:
+    """Write an xarray Dataset to NetCDF using zlib compression.
+
+    Args:
+        ds: Dataset to serialize.
+        out_path: Destination NetCDF file path.
+    """
     encoding = {var: {"zlib": True, "complevel": 4} for var in ds.data_vars}
     ds.to_netcdf(out_path, encoding=encoding)
 
 
 def build_scenario_periods(cfg: dict, scenario_name: str) -> list:
+    """Build ordered period specs and cropped TX paths for a scenario.
+
+    Optionally prepends a ``HIST`` entry from ``hist_dir`` and appends future
+    period definitions from ``cfg`` using scenario-specific output directories.
+
+    Args:
+        cfg: Pipeline configuration dictionary.
+        scenario_name: Climate scenario identifier (e.g., ``"rcp_4.5"``).
+
+    Returns:
+        List of period dicts containing ``"period"``, ``"start"``, ``"end"``,
+        and ``"path"``.
+    """
     hist_dir = Path(cfg.get("hist_dir", "output_cropped"))
     tx_prefix = cfg.get("tx_filename", "maximum_2m_temperature_in_the_last_24_hours")
     scenario_cfg = cfg.get("scenarios", {}).get(scenario_name, {})
@@ -517,6 +547,18 @@ def build_scenario_periods(cfg: dict, scenario_name: str) -> list:
 
 
 def main() -> None:
+    """Run the Snakemake WSDI workflow for a single scenario wildcard.
+
+    Builds the historical smoothed ``TX90p_threshold`` climatology, exports it
+    as CSV/TSV/NetCDF, computes annual ``WSDI`` for each available period,
+    merges results across periods, writes spatial-mean and point-level tables
+    plus a compressed NetCDF dataset, and logs summary diagnostics.
+
+    Raises:
+        ValueError: If no periods are available or none could be processed.
+        FileNotFoundError: If a required period file is missing and
+            ``require_all_periods`` is true.
+    """
     cfg = snakemake.config
     scenario_name = snakemake.wildcards.scenario
 
