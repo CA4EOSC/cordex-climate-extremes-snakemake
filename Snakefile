@@ -1,3 +1,11 @@
+# ==============================================================================
+# Snakemake Entrypoint (Snakefile)
+#
+# Loads environment secrets (.env) and pipeline configuration, injects CDS API
+# credentials into `config`, includes modular `.smk` rule files, and defines
+# helper functions plus `rule all` for the CORDEX climate indices workflow.
+# ==============================================================================
+
 import os
 from dotenv import load_dotenv
 
