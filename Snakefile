@@ -20,7 +20,7 @@ config["cds_url"] = os.getenv("CDSAPI_URL")
 config["cds_key"] = os.getenv("CDSAPI_KEY")
 
 # Include modular rule files
-include: "rules/download_crop.smk"
+include: "rules/climate_indices.smk"
 
 
 def _heatwave_period_tags() -> list[str]:
