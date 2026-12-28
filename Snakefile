@@ -16,6 +16,15 @@ include: "rules/download_crop.smk"
 
 
 def _heatwave_period_tags() -> list[str]:
+    """Resolve period tags used to target single-period heatwave outputs.
+
+    Checks ``config["heatwave_indices"]["period_tags"]`` first, falls back to
+    the configured historical tag when ``include_historical`` is enabled, and
+    otherwise returns ``selected_scenarios`` (defaulting to ``["hist"]``).
+
+    Returns:
+        List of period/scenario tag strings.
+    """
     hw_cfg = config.get("heatwave_indices", {})
     if hw_cfg.get("period_tags"):
         return list(hw_cfg["period_tags"])
@@ -25,6 +34,14 @@ def _heatwave_period_tags() -> list[str]:
 
 
 def _heatwave_period_scenarios() -> list[str]:
+    """Resolve scenario keys for multi-period heatwave index calculations.
+
+    Prefers keys defined under ``config["heatwave_periods"]["scenarios"]``
+    when present and non-empty, falling back to ``config["selected_scenarios"]``.
+
+    Returns:
+        List of scenario identifier strings.
+    """
     hw_periods_cfg = config.get("heatwave_periods", {})
     scenarios_map = hw_periods_cfg.get("scenarios", {})
     if isinstance(scenarios_map, dict) and scenarios_map:
