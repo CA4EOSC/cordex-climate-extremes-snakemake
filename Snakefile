@@ -1,3 +1,11 @@
+# ==============================================================================
+# Snakemake Entrypoint (Snakefile)
+#
+# Loads environment secrets (.env) and pipeline configuration, injects CDS API
+# credentials into `config`, includes modular `.smk` rule files, and defines
+# helper functions plus `rule all` for the CORDEX climate indices workflow.
+# ==============================================================================
+
 import os
 from dotenv import load_dotenv
 
@@ -16,6 +24,15 @@ include: "rules/download_crop.smk"
 
 
 def _heatwave_period_tags() -> list[str]:
+    """Resolve period tags used to target single-period heatwave outputs.
+
+    Checks ``config["heatwave_indices"]["period_tags"]`` first, falls back to
+    the configured historical tag when ``include_historical`` is enabled, and
+    otherwise returns ``selected_scenarios`` (defaulting to ``["hist"]``).
+
+    Returns:
+        List of period/scenario tag strings.
+    """
     hw_cfg = config.get("heatwave_indices", {})
     if hw_cfg.get("period_tags"):
         return list(hw_cfg["period_tags"])
@@ -25,6 +42,14 @@ def _heatwave_period_tags() -> list[str]:
 
 
 def _heatwave_period_scenarios() -> list[str]:
+    """Resolve scenario keys for multi-period heatwave index calculations.
+
+    Prefers keys defined under ``config["heatwave_periods"]["scenarios"]``
+    when present and non-empty, falling back to ``config["selected_scenarios"]``.
+
+    Returns:
+        List of scenario identifier strings.
+    """
     hw_periods_cfg = config.get("heatwave_periods", {})
     scenarios_map = hw_periods_cfg.get("scenarios", {})
     if isinstance(scenarios_map, dict) and scenarios_map:
@@ -33,6 +58,18 @@ def _heatwave_period_scenarios() -> list[str]:
 
 
 def _heatwave_latlon_suffix(scenario: str) -> str:
+    """Normalize a scenario identifier for ``_latlon_<suffix>.nc`` filenames.
+
+    Maps known RCP identifiers (``"rcp_4.5"`` -> ``"rcp_45"``, ``"rcp_8.5"``
+    -> ``"rcp_85"``) and falls back to stripping periods and replacing hyphens
+    with underscores for other scenario names.
+
+    Args:
+        scenario: Scenario key from configuration or wildcards.
+
+    Returns:
+        Sanitized suffix string safe for NetCDF filenames.
+    """
     return {
         "rcp_4.5": "rcp_45",
         "rcp_8.5": "rcp_85",
@@ -40,6 +77,17 @@ def _heatwave_latlon_suffix(scenario: str) -> str:
 
 
 def _heatwave_compare_context() -> dict:
+    """Resolve paths, suffixes, colors, labels, and plot settings for two-scenario heatwave comparisons.
+
+    Reads ``heatwave_periods``, ``heatwave_timeseries_cdd_humidex_wbgt``,
+    ``heatwave_compare_cdd_humidex_wbgt``, and ``scenario_colours`` from the
+    Snakemake ``config`` dictionary, applying defaults for ``rcp_4.5`` and
+    ``rcp_8.5``.
+
+    Returns:
+        Dictionary of resolved configuration values used to build comparison
+        target paths and rule parameters.
+    """
     hw_cfg = config.get("heatwave_periods", {})
     ts_cfg = config.get("heatwave_timeseries_cdd_humidex_wbgt", {})
     cmp_cfg = config.get("heatwave_compare_cdd_humidex_wbgt", {})
@@ -87,6 +135,19 @@ def _heatwave_compare_context() -> dict:
 
 # Define the top-level target rule
 def get_all_outputs(wildcards):
+    """Assemble the full list of requested Snakemake target artifacts for ``rule all``.
+
+    Always includes per-scenario annual aggregations, spatial-mean tables,
+    temperature/precipitation/WSDI indices, combined summaries, and multi-scenario
+    comparisons (when at least two scenarios are selected). Optional heatwave
+    stages are appended based on boolean feature flags in ``config``.
+
+    Args:
+        wildcards: Snakemake input-function wildcards object (unused).
+
+    Returns:
+        List of target file paths to materialize.
+    """
     outputs = []
     start_year = config["start_year"]
     end_year = config["end_year"]

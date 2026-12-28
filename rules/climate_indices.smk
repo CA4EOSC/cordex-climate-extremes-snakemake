@@ -1,4 +1,14 @@
+# ==============================================================================
+# Climate Indices & Heatwave Snakemake Rule Module
+#
+# Defines CORDEX download/cropping, temporal aggregation, scenario merging,
+# temperature/precipitation/WSDI/heatwave index calculations, NetCDF format
+# conversion, and single/two-scenario time-series comparison rules.
+# ==============================================================================
+
 from pathlib import Path
+
+# --- Global period, scenario, and directory configuration ---------------------
 
 PERIOD_START = (
     config.get("hist_start_year", config["start_year"])
@@ -25,8 +35,9 @@ SCENARIO_DIRS = {
     for scen in config["selected_scenarios"]
 }
 
-
+# --- Input helper functions ---------------------------------------------------
 def _tx_indices_inputs_for_scenario(scenario: str) -> list:
+    """Resolve TX/TN NetCDF inputs (historical + future slices) for one scenario."""
     paths = []
     scen_dir = SCENARIO_DIRS.get(scenario, f"output_cropped_{scenario}")
     scen_suffix = scenario.replace(".", "")
@@ -53,6 +64,7 @@ def _tx_indices_inputs_for_scenario(scenario: str) -> list:
     return paths
 
 def get_wsdi_inputs(wildcards):
+    """Resolve cropped TX NetCDF inputs required for WSDI percentile calculation."""
     scenario = wildcards.scenario
     tx_prefix = config.get("tx_filename", "maximum_2m_temperature_in_the_last_24_hours")
     scenario_cfg = config.get("scenarios", {}).get(scenario, {})
@@ -78,7 +90,9 @@ def get_wsdi_inputs(wildcards):
 
     return inputs
 
+# --- Download, merging, and annual aggregation rules ------------------------
 rule download_crop:
+    """Download a CORDEX slice from CDS and crop it to the configured bounding box."""
     output:
         out_nc = "{out_dir}/{scenario}/{variable}_{year_start}_{year_end}_CROPPED.nc"
     params:
@@ -87,6 +101,7 @@ rule download_crop:
         "../scripts/download_and_crop.py"
  
 rule merge_cropped_to_final:
+    """Concatenate and time-subset cropped NetCDFs into a period file."""
     input:
         cropped_nc = "{out_dir}/{scenario}/{variable}_{year_start}_{year_end}_CROPPED.nc"
     output:
@@ -97,6 +112,7 @@ rule merge_cropped_to_final:
         "../scripts/merge_cropped_files.py"
  
 rule annual_aggregate:
+    """Aggregate a merged variable NetCDF to annual sum or mean."""
     input:
         nc_file = "{out_dir}/{scenario}/{variable}-{year_start}-{year_end}.nc"
     output:
@@ -110,6 +126,7 @@ rule annual_aggregate:
         "../scripts/annual_aggregate.py"
  
 rule merge_historical_and_scenarios:
+    """Combine historical and scenario annual NetCDFs into a single series."""
     input:
         annual_nc = "output_cropped_{scenario}/{scenario}/annual_{agg_type}_{variable}-{year_start}-{year_end}.nc"
     output:
@@ -126,6 +143,7 @@ rule merge_historical_and_scenarios:
         "../scripts/merge_historical_and_scenarios.py"
  
 rule annual_spatial_mean:
+    """Compute annual spatial-mean CSV/TXT/NC tables across configured CDS variables."""
     input:
         lambda wc: [
             f"output_final_merged/{wc.scenario}/annual_{'sum' if var == 'mean_precipitation_flux' else 'mean'}_{var}-{config['start_year']}-{config['end_year']}_{wc.scenario}.nc"
@@ -139,6 +157,7 @@ rule annual_spatial_mean:
         "../scripts/annual_spatial_mean.py"
 
 rule plot_annual_spatial_mean:
+    """Plot per-variable and combined time series for a single scenario."""
     input:
         csv="output_final_merged/{scenario}/annual_timeseries_spatial_mean.csv"
     output:
@@ -149,6 +168,7 @@ rule plot_annual_spatial_mean:
         "../scripts/plot_annual_spatial_mean.py"
 
 rule compare_annual_spatial_mean_scenarios:
+    """Compare annual spatial-mean variables across all selected scenarios."""
     input:
         csvs=expand(
             "output_final_merged/{scenario}/annual_timeseries_spatial_mean.csv",
@@ -162,6 +182,7 @@ rule compare_annual_spatial_mean_scenarios:
         "../scripts/compare_scenarios_spatial_mean.py"
 
 rule annual_aggregate_cropped:
+    """Aggregate cropped period NetCDFs annually (precipitation sum, others mean)."""
     input:
         nc_files=lambda wc: [
             f"output_cropped_{wc.scenario}/{wc.scenario}/{var}-{PERIOD_START}-{PERIOD_END}.nc"
@@ -178,7 +199,9 @@ rule annual_aggregate_cropped:
     script:
         "../scripts/annual_aggregate_cropped.py"
 
+# --- Temperature, precipitation, and WSDI index rules -----------------------
 rule calc_tx_indices:
+    """Calculate annual SU, HD, and TR indices from TX/TN series."""
     input:
         nc_files=lambda wc: _tx_indices_inputs_for_scenario(wc.scenario),
     output:
@@ -211,6 +234,7 @@ rule calc_tx_indices:
         "../scripts/calc_tx_indices.py"
 
 rule compare_temp_indices_scenarios:
+    """Export combined tables and grouped bar charts comparing RCP 4.5 vs RCP 8.5 SU/HD/TR."""
     input:
         rcp45_csv="output_final_merged/rcp_4.5/tx_indices/annual_temp_indices_spatial_mean.csv",
         rcp85_csv="output_final_merged/rcp_8.5/tx_indices/annual_temp_indices_spatial_mean.csv",
@@ -232,6 +256,7 @@ rule compare_temp_indices_scenarios:
         "../scripts/compare_temp_indices_scenarios.py"
 
 rule calc_precip_indices:
+    """Calculate annual Rx5day, R20mm, and CDD precipitation indices."""
     input:
         lambda wc: [
             f"output_cropped_{wc.scenario}/{wc.scenario}/mean_precipitation_flux_{p['start']}_{p['end']}_CROPPED.nc"
@@ -257,6 +282,7 @@ rule calc_precip_indices:
         "../scripts/calc_precip_indices.py"
 
 rule compare_precip_indices_two_scenarios:
+    """Export combined tables and grouped bar charts comparing RCP 4.5 vs RCP 8.5 precipitation indices."""
     input:
         csv_45="output_final_merged/rcp_4.5/precip_indices/annual_precip_indices_spatial_mean.csv",
         csv_85="output_final_merged/rcp_8.5/precip_indices/annual_precip_indices_spatial_mean.csv",
@@ -273,6 +299,7 @@ rule compare_precip_indices_two_scenarios:
         "../scripts/compare_precip_indices_two_scenarios.py"
 
 rule calc_wsdi:
+    """Compute TX 90th-percentile thresholds and annual WSDI indices."""
     input:
         get_wsdi_inputs
     output:
@@ -287,6 +314,8 @@ rule calc_wsdi:
     script:
         "../scripts/calc_wsdi.py"
 
+# --- Combined indices summary -------------------------------------------------
+
 COMB_CFG = config["combine_indices"]
 MERGED_DIR = config["merged_out_dir"]
 COMB_DIR = COMB_CFG["out_folder_name"]
@@ -295,6 +324,7 @@ COMB_CSV = COMB_CFG["out_csv_name"]
 
 
 rule combine_climate_indices:
+    """Merge temperature, precipitation, and WSDI spatial-mean tables into one summary."""
     input:
         f"{MERGED_DIR}/{{scenario}}/tx_indices/annual_temp_indices_spatial_mean.txt",
         f"{MERGED_DIR}/{{scenario}}/tx_indices/SU_annual_spatial_mean.txt",
@@ -315,7 +345,9 @@ rule combine_climate_indices:
     script:
         "../scripts/combine_climate_indices.py"
 
+# --- Heatwave indices, CF conversion, and scenario comparison ---------------
 rule calc_heatwave_indices:
+    """Calculate single-period heatwave indices (CDD, HUMIDEX, WBGT) from TX and RH."""
     input:
         tx=f"output_cropped_{{period_tag}}/{{period_tag}}/{config['tx_filename']}-{config['start_year']}-{config['end_year']}.nc",
         rh=f"output_cropped_{{period_tag}}/{{period_tag}}/{config.get('calc_heatwave_indices', {}).get('rh_filename', '2m_relative_humidity')}-{config['start_year']}-{config['end_year']}.nc",
@@ -347,6 +379,7 @@ rule calc_heatwave_indices:
         "../scripts/calc_heatwave_indices.py"
 
 def _heatwave_period_inputs(wildcards):
+    """Collect TX/RH period NetCDFs for a scenario using optional historical overrides."""
     hw = config.get("heatwave_periods", {})
     hist_dir = hw.get("hist_dir", "output_cropped")
     scen_cfg = hw.get("scenarios", {}).get(wildcards.scenario, {})
@@ -364,6 +397,7 @@ def _heatwave_period_inputs(wildcards):
 
 
 rule calc_heatwave_indices_periods:
+    """Compute multi-period heatwave fields, spatial means, and point tables."""
     input:
         _heatwave_period_inputs,
     output:
@@ -403,14 +437,17 @@ HEATWAVE_FIELD_STEMS = [
 ]
 
 def _latlon_suffix(scenario: str) -> str:
+    """Map a scenario name (e.g., 'rcp_4.5') to its filename suffix ('rcp_45')."""
     return {"rcp_4.5": "rcp_45", "rcp_8.5": "rcp_85"}.get(
         scenario, scenario.replace(".", "").replace("-", "_")
     )
 
 def _latlon_suffix_wc(wildcards) -> str:
+    """Wildcard wrapper around `_latlon_suffix` for Snakemake params."""
     return _latlon_suffix(wildcards.scenario)
 
 rule convert_heatwave_fields_latlon:
+    """Convert heatwave field NetCDFs to CF-1.8 lat/lon outputs with scenario suffix."""
     input:
         expand(
             "output_final_merged/{{scenario}}/heatwave_output_1_3/{stem}.nc",
@@ -429,6 +466,7 @@ rule convert_heatwave_fields_latlon:
     script:
         "../scripts/convert_heatwave_fields_latlon.py"
 
+# --- Heatwave time-series & two-scenario comparison config -------------------
 _HW_TS_CFG = config.get("heatwave_timeseries_cdd_humidex_wbgt", {})
 _HW_PERIODS_CFG = config.get("heatwave_periods", {})
 
@@ -457,12 +495,14 @@ _HW_TS_FILES_CFG = _HW_TS_CFG.get(
 
 
 def _hw_ts_suffix(scenario: str) -> str:
+    """Resolve the filename suffix for heatwave time-series inputs/outputs."""
     if isinstance(_HW_TS_SUFFIX_OVERRIDES, dict) and scenario in _HW_TS_SUFFIX_OVERRIDES:
         return str(_HW_TS_SUFFIX_OVERRIDES[scenario])
     return _latlon_suffix(scenario)
 
 
 def _hw_ts_inputs(wildcards):
+    """Resolve converted lat/lon heatwave NetCDF inputs for a scenario."""
     suffix = _hw_ts_suffix(wildcards.scenario)
     return [
         f"{_HW_TS_OUT_ROOT}/{wildcards.scenario}/{_HW_TS_TARGET_SUBDIR}/{info['filename_stem']}_latlon_{suffix}.nc"
@@ -488,6 +528,7 @@ _HW_TS_OUTPUTS = [
 
 
 rule calc_heatwave_timeseries_cdd_humidex_wbgt:
+    """Extract annual spatial-mean heatwave time series and optional PNG plots."""
     input:
         _hw_ts_inputs,
     output:
@@ -499,6 +540,7 @@ rule calc_heatwave_timeseries_cdd_humidex_wbgt:
         "../scripts/calc_heatwave_timeseries_cdd_humidex_wbgt.py"
 
 rule compare_heatwave_cdd_humidex_wbgt_scenarios:
+    """Compare RCP 4.5 and RCP 8.5 heatwave time series via CLI plotting script."""
     input:
         csv_45=lambda wc: (
             f"{config.get('heatwave_timeseries_cdd_humidex_wbgt', {}).get('out_root', config.get('heatwave_periods', {}).get('out_root', 'output_final_merged'))}/"
