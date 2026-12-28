@@ -50,6 +50,18 @@ def _heatwave_period_scenarios() -> list[str]:
 
 
 def _heatwave_latlon_suffix(scenario: str) -> str:
+    """Normalize a scenario identifier for ``_latlon_<suffix>.nc`` filenames.
+
+    Maps known RCP identifiers (``"rcp_4.5"`` -> ``"rcp_45"``, ``"rcp_8.5"``
+    -> ``"rcp_85"``) and falls back to stripping periods and replacing hyphens
+    with underscores for other scenario names.
+
+    Args:
+        scenario: Scenario key from configuration or wildcards.
+
+    Returns:
+        Sanitized suffix string safe for NetCDF filenames.
+    """
     return {
         "rcp_4.5": "rcp_45",
         "rcp_8.5": "rcp_85",
@@ -57,6 +69,17 @@ def _heatwave_latlon_suffix(scenario: str) -> str:
 
 
 def _heatwave_compare_context() -> dict:
+    """Resolve paths, suffixes, colors, labels, and plot settings for two-scenario heatwave comparisons.
+
+    Reads ``heatwave_periods``, ``heatwave_timeseries_cdd_humidex_wbgt``,
+    ``heatwave_compare_cdd_humidex_wbgt``, and ``scenario_colours`` from the
+    Snakemake ``config`` dictionary, applying defaults for ``rcp_4.5`` and
+    ``rcp_8.5``.
+
+    Returns:
+        Dictionary of resolved configuration values used to build comparison
+        target paths and rule parameters.
+    """
     hw_cfg = config.get("heatwave_periods", {})
     ts_cfg = config.get("heatwave_timeseries_cdd_humidex_wbgt", {})
     cmp_cfg = config.get("heatwave_compare_cdd_humidex_wbgt", {})
