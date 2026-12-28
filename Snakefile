@@ -127,6 +127,19 @@ def _heatwave_compare_context() -> dict:
 
 # Define the top-level target rule
 def get_all_outputs(wildcards):
+    """Assemble the full list of requested Snakemake target artifacts for ``rule all``.
+
+    Always includes per-scenario annual aggregations, spatial-mean tables,
+    temperature/precipitation/WSDI indices, combined summaries, and multi-scenario
+    comparisons (when at least two scenarios are selected). Optional heatwave
+    stages are appended based on boolean feature flags in ``config``.
+
+    Args:
+        wildcards: Snakemake input-function wildcards object (unused).
+
+    Returns:
+        List of target file paths to materialize.
+    """
     outputs = []
     start_year = config["start_year"]
     end_year = config["end_year"]
